@@ -44,7 +44,7 @@ jobs:
           # Prefix the list here with "+" to use these queries and those in the config file.
           
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
