@@ -20,7 +20,7 @@ from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
 from django.urls import Resolver404, resolve
-from django.utils.decorators import sync_and_async_middleware
+from django.utils.decorators import sync_only_middleware, async_only_middleware
 
 from .models import TwoFactorConfig
 
@@ -28,8 +28,7 @@ from .models import TwoFactorConfig
 security_logger = logging.getLogger("security.2fa")
 
 
-@sync_and_async_middleware
-class Require2FAMiddleware:
+class Require2FAMiddlewareMixin:
     """Middleware to enforce 2FA for all users based on site configuration.
 
     Uses secure URL resolution instead of vulnerable string prefix matching.
@@ -111,6 +110,10 @@ class Require2FAMiddleware:
 
         return False
 
+
+@sync_only_middleware
+class Require2FAMiddleware(Require2FAMiddlewareMixin):
+
     def _should_enforce_2fa(self, request: HttpRequest) -> bool:
         """Check if 2FA should be enforced for this request."""
         # Skip static/media files
@@ -132,6 +135,30 @@ class Require2FAMiddleware:
 
         # Check if user has 2FA
         return not self._user_has_2fa(request.user)
+
+    # Sync version
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        """Process the request and enforce 2FA if required."""
+        if not self._should_enforce_2fa(request):
+            return self.get_response(request)
+
+        # User needs 2FA - log and redirect
+        security_logger.warning(
+            "2FA required but not configured for user: %s accessing: %s",
+            getattr(request.user, "id", "unknown"),
+            request.path,
+        )
+
+        # Don't redirect if we're already going to 2FA setup to avoid loops
+        if not request.path.startswith("/accounts/2fa/"):
+            messages.warning(request, "Two-factor authentication is required. Please set it up now.")
+            return redirect("/accounts/2fa/")
+
+        return self.get_response(request)
+
+
+@async_only_middleware
+class Require2FAMiddlewareAsync(Require2FAMiddlewareMixin):
 
     async def _should_enforce_2fa_async(self, request: HttpRequest) -> bool:
         """Async version: Check if 2FA should be enforced for this request."""
@@ -156,28 +183,8 @@ class Require2FAMiddleware:
         has_2fa = await sync_to_async(self._user_has_2fa)(request.user)
         return not has_2fa
 
-    # Sync version
-    def __call__(self, request: HttpRequest) -> HttpResponse:
-        """Process the request and enforce 2FA if required."""
-        if not self._should_enforce_2fa(request):
-            return self.get_response(request)
-
-        # User needs 2FA - log and redirect
-        security_logger.warning(
-            "2FA required but not configured for user: %s accessing: %s",
-            getattr(request.user, "id", "unknown"),
-            request.path,
-        )
-
-        # Don't redirect if we're already going to 2FA setup to avoid loops
-        if not request.path.startswith("/accounts/2fa/"):
-            messages.warning(request, "Two-factor authentication is required. Please set it up now.")
-            return redirect("/accounts/2fa/")
-
-        return self.get_response(request)
-
     # Async version
-    async def __acall__(self, request: HttpRequest) -> HttpResponse:
+    async def __call__(self, request: HttpRequest) -> HttpResponse:
         """Process the request and enforce 2FA if required."""
         if not await self._should_enforce_2fa_async(request):
             return await self.get_response(request)
